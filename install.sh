@@ -1,23 +1,21 @@
-#!/usr/bin/env bash
-set -euo pipefail
+#!/bin/sh
+set -eu
 
 # Installer for the night-queue Agent Skill
-# Compatible with macOS (Bash 3.2+) and Linux.
+# POSIX sh compatible (macOS, Linux, dash, ash, bash, zsh).
 
 resolve_script_path() {
-  local src="$1"
-  while [ -L "$src" ]; do
-    local dir
-    dir="$(cd -P "$(dirname "$src")" && pwd)"
-    src="$(readlink "$src")"
-    case "$src" in
+  _rsp_src="$1"
+  while [ -L "$_rsp_src" ]; do
+    _rsp_dir="$(cd -P "$(dirname "$_rsp_src")" && pwd)"
+    _rsp_src="$(readlink "$_rsp_src")"
+    case "$_rsp_src" in
       /*) ;;
-      *) src="${dir}/${src}" ;;
+      *) _rsp_src="${_rsp_dir}/${_rsp_src}" ;;
     esac
   done
-  local dir
-  dir="$(cd -P "$(dirname "$src")" && pwd)"
-  printf '%s/%s\n' "$dir" "$(basename "$src")"
+  _rsp_dir="$(cd -P "$(dirname "$_rsp_src")" && pwd)"
+  printf '%s/%s\n' "$_rsp_dir" "$(basename "$_rsp_src")"
 }
 
 SCRIPT_PATH="$(resolve_script_path "$0")"
@@ -41,7 +39,8 @@ Targets:
   codex           ~/.codex/skills/night-queue
   claude          ~/.claude/skills/night-queue
   gemini          ~/.gemini/skills/night-queue
-  all             All four directories above
+  opencode        ~/.config/opencode/skills/night-queue
+  all             All five directories above
 
 Options:
   --dir <path>    Install into a custom skills directory (e.g. <repo>/.agents/skills)
@@ -51,6 +50,7 @@ Options:
 
 Examples:
   ./install.sh all
+  ./install.sh opencode
   ./install.sh codex --copy
   ./install.sh --dir /path/to/repo/.agents/skills
 EOF
@@ -61,29 +61,39 @@ die() {
   exit 1
 }
 
+strip_trailing_slash() {
+  _sts_path="$1"
+  while [ "$_sts_path" != "/" ] && [ "${_sts_path%/}" != "$_sts_path" ]; do
+    _sts_path="${_sts_path%/}"
+  done
+  printf '%s\n' "$_sts_path"
+}
+
 install_to_base_dir() {
-  local base_dir="$1"
-  local dest="${base_dir}/${SKILL_NAME}"
+  _itbd_base_dir="$1"
+  _itbd_dest="${_itbd_base_dir}/${SKILL_NAME}"
+  if [ "$_itbd_base_dir" = "/" ]; then
+    _itbd_dest="/${SKILL_NAME}"
+  fi
 
-  mkdir -p "$base_dir"
+  mkdir -p "$_itbd_base_dir"
 
-  if [ -L "$dest" ]; then
-    rm -f "$dest"
-  elif [ -e "$dest" ]; then
+  if [ -L "$_itbd_dest" ]; then
+    rm -f "$_itbd_dest"
+  elif [ -e "$_itbd_dest" ]; then
     if [ "$FORCE" -eq 1 ]; then
-      rm -rf "$dest"
+      rm -rf "$_itbd_dest"
     else
-      die "Destination already exists and is not a symlink: ${dest} (re-run with --force to replace)"
+      die "Destination already exists and is not a symlink: ${_itbd_dest} (re-run with --force to replace)"
     fi
   fi
 
   if [ "$MODE" = "copy" ]; then
-    cp -R "$SKILL_SRC" "$dest"
-    chmod +x "${dest}/scripts/run.sh"
-    printf 'Copied:    %s -> %s\n' "$SKILL_SRC" "$dest"
+    cp -R "$SKILL_SRC" "$_itbd_dest"
+    printf 'Copied:    %s -> %s\n' "$SKILL_SRC" "$_itbd_dest"
   else
-    ln -s "$SKILL_SRC" "$dest"
-    printf 'Symlinked: %s -> %s\n' "$dest" "$SKILL_SRC"
+    ln -s "$SKILL_SRC" "$_itbd_dest"
+    printf 'Symlinked: %s -> %s\n' "$_itbd_dest" "$SKILL_SRC"
   fi
 }
 
@@ -95,13 +105,14 @@ parse_args() {
 
   while [ "$#" -gt 0 ]; do
     case "$1" in
-      agents|codex|claude|gemini|all)
+      agents|codex|claude|gemini|opencode|all)
         TARGETS="${TARGETS} $1"
         shift
         ;;
       --dir)
         [ "$#" -ge 2 ] || die "--dir requires a path"
-        CUSTOM_DIR="$2"
+        [ -n "$2" ] || die "--dir cannot be empty"
+        CUSTOM_DIR="$(strip_trailing_slash "$2")"
         shift 2
         ;;
       --copy)
@@ -129,26 +140,28 @@ main() {
   [ -d "$SKILL_SRC" ] || die "Skill source directory not found: ${SKILL_SRC}"
 
   if [ -z "$TARGETS" ] && [ -z "$CUSTOM_DIR" ]; then
-    die "Specify at least one target (agents, codex, claude, gemini, all) or --dir <path>"
+    die "Specify at least one target (agents, codex, claude, gemini, opencode, all) or --dir <path>"
   fi
 
-  for t in $TARGETS; do
-    case "$t" in
-      agents) install_to_base_dir "${HOME}/.agents/skills" ;;
-      codex)  install_to_base_dir "${HOME}/.codex/skills" ;;
-      claude) install_to_base_dir "${HOME}/.claude/skills" ;;
-      gemini) install_to_base_dir "${HOME}/.gemini/skills" ;;
+  for _t in $TARGETS; do
+    case "$_t" in
+      agents)   install_to_base_dir "${HOME}/.agents/skills" ;;
+      codex)    install_to_base_dir "${HOME}/.codex/skills" ;;
+      claude)   install_to_base_dir "${HOME}/.claude/skills" ;;
+      gemini)   install_to_base_dir "${HOME}/.gemini/skills" ;;
+      opencode) install_to_base_dir "${HOME}/.config/opencode/skills" ;;
       all)
         install_to_base_dir "${HOME}/.agents/skills"
         install_to_base_dir "${HOME}/.codex/skills"
         install_to_base_dir "${HOME}/.claude/skills"
         install_to_base_dir "${HOME}/.gemini/skills"
+        install_to_base_dir "${HOME}/.config/opencode/skills"
         ;;
     esac
   done
 
   if [ -n "$CUSTOM_DIR" ]; then
-    install_to_base_dir "${CUSTOM_DIR%/}"
+    install_to_base_dir "$CUSTOM_DIR"
   fi
 }
 

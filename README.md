@@ -1,29 +1,29 @@
 # night-queue
 
-An agent-agnostic skill and unattended runner inspired by `snarktank/ralph`, built for sequential overnight execution of a task list across Codex CLI, Claude Code, Gemini CLI, Amp, OpenCode, or any custom CLI agent.
+An agent-agnostic, pure-skill autonomous task queue inspired by `snarktank/ralph` — **zero external runner scripts, zero `jq` dependency, and native Subagent execution** across OpenCode (and forks), Claude Code, Codex, Gemini CLI, Antigravity, Cursor, and other Agent Skills runtimes.
 
-Each task runs inside a **fresh, stateless agent iteration**, is verified independently by the outer runner using deterministic shell commands, and is either committed cleanly or rolled back without polluting subsequent tasks.
+Each task is implemented inside a **fresh, stateless subagent**, independently verified by the orchestrator agent using deterministic `verifyCommands`, and cleanly committed or rolled back without polluting subsequent tasks.
 
 ## Prerequisites
 
 - `git`
-- `jq`
-- `bash` 3.2+ (works out of the box on macOS and Linux; auto-detects `timeout` or `gtimeout`)
-- At least one supported CLI coding agent (`codex`, `claude`, `gemini`, `amp`, `opencode`, or a custom command via `--cmd`)
+- Any coding agent that supports Agent Skills and Subagents (e.g., OpenCode / OpenCode forks, Claude Code, Codex, Gemini CLI, Antigravity, Cursor)
 
 ## Installation
 
 Install the skill via symlink (default) or `--copy`:
 
 ```bash
-# Symlink into all standard agent skill directories (~/.agents, ~/.codex, ~/.claude, ~/.gemini)
+# Symlink into all standard agent skill directories
+# (~/.agents, ~/.codex, ~/.claude, ~/.gemini, ~/.config/opencode)
 ./install.sh all
 
 # Install for a single agent
+./install.sh opencode
+./install.sh agents
 ./install.sh codex
 ./install.sh claude
 ./install.sh gemini
-./install.sh agents
 
 # Copy instead of symlink
 ./install.sh all --copy
@@ -32,67 +32,43 @@ Install the skill via symlink (default) or `--copy`:
 ./install.sh --dir /path/to/repo/.agents/skills
 ```
 
-## 4-Step Overnight Workflow
+## 3-Step Autonomous Workflow
 
-### 1. Plan the Queue
-Open your target git repository in any agent that supports Agent Skills and invoke the `night-queue` skill with your checklist, GitHub issues, or notes. The skill produces:
-- `.night-queue/tasks.json` — single-context tasks with explicit `dependsOn` DAG edges and runnable `verifyCommands`
+### 1. Plan & Review
+Open your target git repository in your coding agent and invoke the `night-queue` skill with your task list, checklist, GitHub issues, or implementation notes.
+
+The orchestrator inspects the codebase, builds a dependency-ordered DAG, and writes:
+- `.night-queue/tasks.json` — single-context tasks with explicit `dependsOn` edges, `verifyCommands`, and execution defaults (`maxAttempts`, `maxIterations`, `maxConsecutiveBlocked`)
 - `.night-queue/progress.txt` — shared `Codebase Patterns` and `Run Log`
 
-### 2. Smoke-Test One Iteration
-Ensure your working tree is clean (`git status`), then verify agent auth, sandbox settings, and `verifyCommands` with a single iteration:
+It then presents a summary table of the planned tasks and **pauses for your confirmation** before touching git branches or running any subagent.
 
-```bash
-~/.agents/skills/night-queue/scripts/run.sh --agent codex --max-iters 1
-```
+### 2. Approve & Auto-Execute via Subagents
+Once you confirm the plan (ensure your working tree is clean on `baseBranch`), the orchestrator automatically executes the queue loop:
+1. Checks out or creates `branchName` and ensures `.night-queue/` is listed in `.git/info/exclude`.
+2. Picks the highest-priority runnable `pending` task whose `dependsOn` are all `done`.
+3. Dispatches a **fresh, stateless subagent** using `templates/prompt.md`, passing only the single task JSON, `Codebase Patterns`, and recent `Run Log`.
+4. Independently re-runs every command in `verifyCommands` and checks git changes (including handling cases where a worker accidentally committed early).
+5. Commits passing tasks as `feat(<id>): <title>`, or rolls back failed attempts, logs failure context, retries up to `maxAttempts`, and trips the circuit breaker after consecutive blocked tasks.
 
-Confirm the first task passes verification and creates a clean `feat(<id>): <title>` commit on the `night/YYYY-MM-DD-<slug>` branch.
-
-### 3. Launch the Overnight Run
-Run unattended in the background with `nohup` (or inside `tmux`/`screen`):
-
-```bash
-nohup ~/.agents/skills/night-queue/scripts/run.sh \
-  --agent codex \
-  --max-iters 30 \
-  --task-timeout 1200 \
-  --verify-timeout 300 \
-  > .night-queue/runner.log 2>&1 &
-```
-
-### 4. Review the Morning Report
-In the morning, inspect the generated summary and git history:
+### 3. Review the Report & Commits
+When the queue finishes (or stops on a limit/circuit breaker), review the generated report and git history:
 
 ```bash
 cat .night-queue/report.md
 git log --oneline -n 20
 ```
 
-Detailed per-attempt prompts, agent output, and verification logs are preserved in `.night-queue/logs/`.
+## Runtime Compatibility
 
-## Agent Presets & Custom `--cmd`
-
-| Preset (`--agent`) | Underlying Invocation | Notes |
-| :--- | :--- | :--- |
-| `codex` (default) | `codex -a never -s "$CODEX_SANDBOX" exec --ephemeral -o "$last_msg" - < "$prompt_file"` | Sandbox controlled by `--sandbox workspace-write\|danger-full-access` |
-| `claude` | `claude -p --dangerously-skip-permissions < "$prompt_file"` | Non-interactive print mode |
-| `gemini` | `gemini --yolo -p "" < "$prompt_file"` | Auto-approved headless prompt |
-| `amp` | `amp --dangerously-allow-all < "$prompt_file"` | Unattended mode |
-| `opencode` | `opencode run "$(cat "$prompt_file")"` | Single-shot execution |
-| Custom (`--cmd`) | `bash -c "$CUSTOM_CMD < \"$PROMPT_FILE\""` | Overrides `--agent`; receives prompt via `stdin`, `$PROMPT_FILE`, and `$LAST_MSG_FILE` |
-
-### Custom `--cmd` Example
-
-```bash
-~/.agents/skills/night-queue/scripts/run.sh \
-  --cmd 'my-agent-cli --prompt-file "$PROMPT_FILE" --output "$LAST_MSG_FILE"' \
-  --max-iters 10
-```
+- **Pure Skill + Prompt Template:** No Bash runner script, no `jq`, and no `timeout`/`gtimeout` binaries required — all queue state is managed natively by the orchestrator agent, and all verification uses standard `git` + project commands.
+- **Tool-Agnostic Subagent Contract:** Works with any runtime's native subagent mechanism (`task`, `Agent`, `invoke_subagent`, etc.) without hardcoding CLI flags.
+- **Resumable:** If a session stops mid-queue, ask the agent to resume `night-queue` in the same repo; it skips planning and continues remaining `pending` tasks from `.night-queue/tasks.json`.
 
 ## Safety Guarantees
 
-- **Isolated branch & clean preflight**: Verifies a clean working tree, adds `.night-queue/` to `.git/info/exclude`, and works exclusively on `branchName`.
-- **Independent verification**: Never trusts agent self-reports; the outer runner executes every command in `verifyCommands` with `--verify-timeout` and confirms real code changes exist before committing.
-- **Clean rollback on failure**: Resets failed or timed-out attempts with `git reset --hard "$BASE_COMMIT"` and `git clean -fd -e ".night-queue/"`, appends failure context to `progress.txt`, and retries up to `maxAttempts`.
-- **Circuit breaker**: Marks repeatedly failing tasks `blocked`, skips to independent runnable tasks, and halts if `--max-consecutive-blocked` (default `3`) is reached.
-- **Guaranteed morning report**: Writes `.night-queue/report.md` on normal exit, circuit breaker, or signal interruption.
+- **Mandatory Approval Gate:** Never creates branches or dispatches execution subagents until you approve the generated plan.
+- **Orchestrator-Owned State:** Subagent workers are forbidden from editing `.night-queue/*` or running `git commit`/`git reset`, preventing concurrent state corruption.
+- **Independent Verification:** Never trusts worker self-reports; the orchestrator re-runs every `verifyCommands` entry before committing.
+- **Clean Rollback & Rogue-Commit Resilience:** Validates branch state and rolls back failed attempts with `git reset --hard <base_commit>` and `git clean -fd -e .night-queue/` (safely reverting even accidental worker commits).
+- **Circuit Breaker & Guaranteed Report:** Marks repeatedly failing tasks `blocked`, skips to independent runnable tasks, halts at `maxConsecutiveBlocked`, and always writes `.night-queue/report.md`.
